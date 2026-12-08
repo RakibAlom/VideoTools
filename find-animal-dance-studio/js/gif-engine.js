@@ -166,8 +166,77 @@ class GifEngine {
       totalDuration: cumulativeTime || 1000,
       originalBuffer: buffer
     };
+    gifData.contentBounds = this.computeContentBounds(gifData);
+    gifData.dominantColor = gifData.contentBounds.dominantColor || { r: 235, g: 235, b: 235, luma: 0.92 };
 
     return gifData;
+  }
+
+  /**
+   * Computes normalized opaque bounding box { minX, minY, maxX, maxY, widthRatio, heightRatio }
+   * and dominant sprite RGB color across sample frames so Smart Maker aligns feet & contrast.
+   */
+  computeContentBounds(gifData) {
+    if (!gifData || !gifData.frames || gifData.frames.length === 0) {
+      return {
+        minX: 0.1, minY: 0.1, maxX: 0.9, maxY: 0.92,
+        widthRatio: 0.8, heightRatio: 0.82,
+        dominantColor: { r: 235, g: 235, b: 235, luma: 0.92 }
+      };
+    }
+    const w = gifData.width || 100;
+    const h = gifData.height || 100;
+    let minX = w, minY = h, maxX = 0, maxY = 0;
+    let sumR = 0, sumG = 0, sumB = 0, colorN = 0;
+    const sampleStep = Math.max(1, Math.floor(gifData.frames.length / 4));
+
+    for (let f = 0; f < gifData.frames.length; f += sampleStep) {
+      const data = gifData.frames[f]?.imgData?.data;
+      if (!data) continue;
+      for (let y = 0; y < h; y += 2) {
+        const rowOff = y * w;
+        for (let x = 0; x < w; x += 2) {
+          const p = (rowOff + x) * 4;
+          if (data[p + 3] > 24) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            sumR += data[p];
+            sumG += data[p + 1];
+            sumB += data[p + 2];
+            colorN++;
+          }
+        }
+      }
+    }
+
+    const avgR = colorN > 0 ? Math.round(sumR / colorN) : 235;
+    const avgG = colorN > 0 ? Math.round(sumG / colorN) : 235;
+    const avgB = colorN > 0 ? Math.round(sumB / colorN) : 235;
+    const dominantColor = {
+      r: avgR,
+      g: avgG,
+      b: avgB,
+      luma: (0.299 * avgR + 0.587 * avgG + 0.114 * avgB) / 255
+    };
+
+    if (maxX <= minX || maxY <= minY) {
+      return { minX: 0.05, minY: 0.05, maxX: 0.95, maxY: 0.95, widthRatio: 0.9, heightRatio: 0.9, dominantColor };
+    }
+    const nMinX = minX / w;
+    const nMinY = minY / h;
+    const nMaxX = Math.min(1, (maxX + 2) / w);
+    const nMaxY = Math.min(1, (maxY + 2) / h);
+    return {
+      minX: nMinX,
+      minY: nMinY,
+      maxX: nMaxX,
+      maxY: nMaxY,
+      widthRatio: Math.max(0.2, nMaxX - nMinX),
+      heightRatio: Math.max(0.2, nMaxY - nMinY),
+      dominantColor
+    };
   }
 
   /**
@@ -451,6 +520,8 @@ class GifEngine {
     // Invalidate and rebuild GPU ImageBitmap objects for smooth canvas rendering
     await this.rebuildBitmaps(gifData);
     gifData.isTransparent = true;
+    gifData.contentBounds = this.computeContentBounds(gifData);
+    gifData.dominantColor = gifData.contentBounds.dominantColor || { r: 235, g: 235, b: 235, luma: 0.92 };
 
     return gifData;
   }

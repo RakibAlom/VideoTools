@@ -211,6 +211,9 @@ try {
                 }
 
                 $response.ContentType = $contentType
+                if ($ext -in @(".html", ".js", ".css")) {
+                    $response.AddHeader("Cache-Control", "no-cache, must-revalidate")
+                }
                 $bytes = [System.IO.File]::ReadAllBytes($filePath)
                 $response.ContentLength64 = $bytes.Length
 

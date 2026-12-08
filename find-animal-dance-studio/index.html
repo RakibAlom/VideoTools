@@ -45,7 +45,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   
   <!-- Studio Design System -->
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2.6">
 </head>
 <body>
 
@@ -67,6 +67,11 @@
 
     <!-- Header Center: Ratio Switcher & Undo/Redo & Demos -->
     <div class="header-center-tools" id="headerCenterTools">
+      <!-- Smart Maker Brain Button -->
+      <button id="btnOpenSmartMaker" class="btn btn-smart-maker btn-sm" title="AI-style background scanner: auto-places hidden, peeking & hero animals">
+        <i class="fa-solid fa-brain"></i> <span class="demo-text">Smart Maker</span>
+      </button>
+
       <!-- 6 Demo Templates Button -->
       <button id="btnOpenDemosModal" class="btn btn-secondary btn-sm" style="background: rgba(251, 191, 36, 0.15); border-color: rgba(251, 191, 36, 0.4); color: #fbbf24;">
         <i class="fa-solid fa-wand-magic-sparkles"></i> <span class="demo-text">6 Ready Demos</span>
@@ -317,8 +322,26 @@
               <input type="number" id="inputAnimalCount" class="form-input" min="1" max="100" value="15">
             </div>
 
+            <!-- Smart Maker Brain Banner -->
+            <div class="smart-maker-inline-card">
+              <div class="smart-inline-header">
+                <div>
+                  <div class="smart-inline-title"><i class="fa-solid fa-brain"></i> Smart Maker Brain</div>
+                  <div class="smart-inline-sub">Scans background ledges, roofs, paths & depth to auto-place hero, tilted, & half-body peeking animals.</div>
+                </div>
+              </div>
+              <div style="display:flex; gap:0.45rem; margin-top:0.5rem;">
+                <button id="btnOpenSmartMakerTab" class="btn btn-smart-maker btn-sm" style="flex:1;">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i> Smart Maker Studio
+                </button>
+                <button id="btnQuickSmartRescan" class="btn btn-secondary btn-sm" title="Instant 1-Click Smart Scan & Place">
+                  <i class="fa-solid fa-bolt"></i> Auto Place
+                </button>
+              </div>
+            </div>
+
             <!-- Smart Scatter Button -->
-            <button id="btnSmartScatter" class="btn btn-primary" style="width: 100%; margin-top: 0.25rem;">
+            <button id="btnSmartScatter" class="btn btn-primary" style="width: 100%; margin-top: 0.35rem;">
               <i class="fa-solid fa-shuffle"></i> Smart Depth Scatter (Foreground & Hidden)
             </button>
 
@@ -2005,6 +2028,10 @@
           <i class="fa-solid fa-shuffle"></i> Reshuffle
         </button>
 
+        <button id="btnStageSmartScan" class="btn btn-smart-maker btn-sm" title="1-Click Smart Maker background scan & placement" onclick="document.getElementById('btnQuickSmartRescan')?.click()">
+          <i class="fa-solid fa-brain"></i> Smart Scan
+        </button>
+
         <button id="btnStageRevealToggle" class="btn btn-secondary btn-sm" title="Toggle reveal target rings">
           <i class="fa-solid fa-bullseye"></i> <span id="stageRevealText">Highlight All</span>
         </button>
@@ -2046,6 +2073,25 @@
         </button>
       </div>
 
+      <!-- Multi-Select & Batch Flip Toolbar -->
+      <div class="layer-batch-bar" id="layerBatchBar">
+        <label class="batch-select-all-wrap" title="Select or Deselect All GIFs (Shift+Click checkboxes for range)">
+          <input type="checkbox" id="chkSelectAllLayers" class="layer-select-cb">
+          <span id="batchSelectedCountText" class="batch-count-label">0 selected</span>
+        </label>
+        <div class="batch-flip-actions">
+          <button type="button" id="btnBatchFlipOn" class="btn btn-secondary btn-xs" title="Flip all selected GIFs horizontally" disabled>
+            <i class="fa-solid fa-arrows-left-right"></i> Flip
+          </button>
+          <button type="button" id="btnBatchFlipOff" class="btn btn-secondary btn-xs" title="Remove flip (restore original facing) on selected GIFs" disabled>
+            <i class="fa-solid fa-rotate-left"></i> Remove Flip
+          </button>
+          <button type="button" id="btnBatchFlipToggle" class="btn btn-secondary btn-xs" title="Toggle flip on selected GIFs" disabled>
+            <i class="fa-solid fa-repeat"></i>
+          </button>
+        </div>
+      </div>
+
       <!-- Scrollable Layer List -->
       <div class="layer-list-scroller" id="layerListScroller"></div>
 
@@ -2054,6 +2100,9 @@
         <div class="inspector-header">
           <span id="inspectAnimalTitle">Selected: Duck #1</span>
           <div style="display:flex; gap:4px;">
+            <button id="btnInspectSmartRelocate" class="btn btn-secondary btn-sm" title="Smart-Move this GIF to a fresh clean surface spot" style="color:#38bdf8;">
+              <i class="fa-solid fa-wand-magic-sparkles"></i>
+            </button>
             <button id="btnInspectFlipX" class="btn btn-secondary btn-sm" title="Flip Horizontal (Mirror / Original)">
               <i class="fa-solid fa-arrows-left-right"></i> Flip
             </button>
@@ -2108,6 +2157,28 @@
           </div>
         </div>
 
+        <!-- Half-Body Peek & Depth Shadow (Hide behind roofs, buckets, trees) -->
+        <div class="form-group inspector-smart-box">
+          <div class="form-label">
+            <span><i class="fa-solid fa-crop-simple" style="color:#38bdf8;"></i> Half-Body Peek Crop</span>
+            <span class="val-indicator" id="inspectPeekAmtVal">100% (Full)</span>
+          </div>
+          <div class="peek-chips-grid">
+            <button type="button" class="btn btn-secondary btn-sm inspect-peek-chip active" data-peek="none" title="Full Body Visible">Full</button>
+            <button type="button" class="btn btn-secondary btn-sm inspect-peek-chip" data-peek="bottom" title="Hide Bottom Behind Ledge/Bucket">Ledge</button>
+            <button type="button" class="btn btn-secondary btn-sm inspect-peek-chip" data-peek="top" title="Peek Down from Top Edge">Top</button>
+            <button type="button" class="btn btn-secondary btn-sm inspect-peek-chip" data-peek="left" title="Hide Left Behind Wall/Tree">Left</button>
+            <button type="button" class="btn btn-secondary btn-sm inspect-peek-chip" data-peek="right" title="Hide Right Behind Wall/Tree">Right</button>
+          </div>
+          <input type="range" id="sliderInspectPeekAmt" class="range-slider" min="25" max="100" value="100" style="margin-top:0.35rem;">
+
+          <div class="form-label" style="margin-top:0.45rem;">
+            <span>Contact / Depth Shadow</span>
+            <span class="val-indicator" id="inspectShadowVal">0%</span>
+          </div>
+          <input type="range" id="sliderInspectShadow" class="range-slider" min="0" max="100" value="0">
+        </div>
+
         <!-- Individual Dance Speed Pace -->
         <div class="form-group">
           <div class="form-label">
@@ -2156,6 +2227,121 @@
   </div>
 
   <!-- ================= MODALS ================= -->
+
+  <!-- 0. Smart Maker Brain Modal -->
+  <div class="modal-overlay" id="smartMakerModal">
+    <div class="modal-card smart-maker-modal-card" style="max-width: 680px;">
+      <div class="modal-header">
+        <h3 class="modal-title">
+          <i class="fa-solid fa-brain" style="color:#38bdf8;"></i>
+          Smart Maker — Automatic Scene Brain
+        </h3>
+        <button id="btnCloseSmartMakerModal" class="btn btn-secondary btn-sm btn-icon-only">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="smart-modal-top-banner">
+        <div class="smart-scan-thumb-wrap">
+          <img id="smartScanPreviewImg" src="" alt="Backdrop scan preview">
+          <span class="smart-scan-pulse-line"></span>
+        </div>
+        <div class="smart-scan-copy">
+          <div class="smart-scan-badge"><i class="fa-solid fa-radar"></i> Vision & Depth Scanner</div>
+          <h4>Auto-Places Hidden, Peeking & Hero Animals</h4>
+          <p id="smartScanBgMeta">Image Backdrop • 9:16 • Ready to Scan</p>
+          <p class="smart-scan-note">Scans edges, roofs, paths, buckets, trees & sky so animals blend naturally—then lets you freely drag, resize & tweak any spot before export.</p>
+        </div>
+      </div>
+
+      <div class="smart-modal-grid">
+        <!-- Quantity Selector -->
+        <div class="smart-block">
+          <div class="form-label">
+            <span>1. Quantity to Hide</span>
+            <span class="val-indicator">1 – 60</span>
+          </div>
+          <div class="smart-count-chips-row">
+            <button type="button" class="preset-chip smart-count-chip" data-count="10">10</button>
+            <button type="button" class="preset-chip smart-count-chip" data-count="12">12</button>
+            <button type="button" class="preset-chip smart-count-chip active" data-count="15">15</button>
+            <button type="button" class="preset-chip smart-count-chip" data-count="20">20</button>
+            <button type="button" class="preset-chip smart-count-chip" data-count="25">25</button>
+            <button type="button" class="preset-chip smart-count-chip" data-count="30">30</button>
+            <input type="number" id="inputSmartCount" class="form-input" min="1" max="60" value="15" style="width:68px; text-align:center; padding:0.28rem 0.35rem;">
+          </div>
+        </div>
+
+        <!-- Title Hook Auto-Sync -->
+        <div class="smart-block">
+          <div class="form-label">
+            <span>2. Top Hook Title & Subtitle</span>
+          </div>
+          <select id="selectSmartTitleHook" class="form-input" style="width:100%;">
+            <option value="find_viral" selected>FIND X [ANIMAL]! + 99% FAIL! CAN YOU SPOT ALL?</option>
+            <option value="spot_viral">SPOT X [ANIMAL]! + 99% FAIL! CAN YOU FIND ALL?</option>
+            <option value="keep">Keep My Current Title & Subtitle</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Smart Style Presets -->
+      <div class="smart-block">
+        <div class="form-label"><span>3. Placement Brain Mode</span></div>
+        <div class="smart-presets-grid">
+          <div class="smart-preset-card active" data-preset="viral_reels">
+            <div class="sp-title">🔥 Viral Reels Mix</div>
+            <div class="sp-desc">1–2 large hero foreground + medium path/ledge + micro hidden & half-body peeks.</div>
+          </div>
+          <div class="smart-preset-card" data-preset="balanced_classic">
+            <div class="sp-title">✨ Balanced Clear</div>
+            <div class="sp-desc">Cleaner readable sizes across foreground & midground with light peeking.</div>
+          </div>
+          <div class="smart-preset-card" data-preset="extreme_camo">
+            <div class="sp-title">💀 Extreme 99% Fail</div>
+            <div class="sp-desc">Tiny micro hidden spots tucked into tight textures with deeper camo blend.</div>
+          </div>
+          <div class="smart-preset-card" data-preset="peek_pro">
+            <div class="sp-title">👀 Peek & Ledge Pro</div>
+            <div class="sp-desc">Heavy half-body peeking behind buckets, roofs, trees & angled railings.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Brain Feature Toggles -->
+      <div class="smart-block">
+        <div class="form-label"><span>4. Smart Features</span></div>
+        <div class="smart-toggles-grid">
+          <label class="smart-toggle-pill"><input type="checkbox" id="chkSmartHalfBody" checked> <span>Half-Body Peeking</span></label>
+          <label class="smart-toggle-pill"><input type="checkbox" id="chkSmartAngleTilt" checked> <span>Surface Angle Tilt</span></label>
+          <label class="smart-toggle-pill"><input type="checkbox" id="chkSmartCamoBlend" checked> <span>Camo Opacity & Shadow</span></label>
+          <label class="smart-toggle-pill"><input type="checkbox" id="chkSmartPathCluster" checked> <span>Path / Ledge Mini-Line</span></label>
+          <label class="smart-toggle-pill"><input type="checkbox" id="chkSmartMixChars"> <span>Mix Category GIFs</span></label>
+        </div>
+      </div>
+
+      <!-- Optional AI Vision (True Scene Object Recognition for ANY Custom Upload) -->
+      <div class="smart-block">
+        <div class="form-label">
+          <span>5. AI Vision Brain (Optional — Best for Any Custom Image/Video)</span>
+          <span class="val-indicator" id="smartAiModeBadge" style="color:#38bdf8;">📐 Offline Surface Scanner</span>
+        </div>
+        <div style="display:flex; gap:0.4rem; align-items:center; margin-top:0.3rem;">
+          <input type="password" id="inputSmartGeminiKey" class="form-input" placeholder="Paste Free Gemini (AIza...) or Groq (gsk_...) API Key" style="flex:1; font-size:0.78rem;">
+          <button type="button" id="btnSaveSmartGeminiKey" class="btn btn-secondary btn-sm">Save</button>
+          <button type="button" id="btnTestSmartGeminiKey" class="btn btn-secondary btn-sm" title="Verify API Key">Test</button>
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="text-decoration:none; color:#38bdf8;">Free Key</a>
+        </div>
+        <div id="smartApiStatusLine" style="font-size:0.71rem; color:var(--text-muted); margin-top:0.25rem; min-height:0.9rem;"></div>
+      </div>
+
+      <div style="display:flex; gap:0.65rem; margin-top:0.25rem;">
+        <button id="btnRunSmartMaker" class="btn btn-smart-maker" style="flex:1; padding:0.75rem 1rem; font-size:0.95rem;">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> Scan Background & Auto-Generate
+        </button>
+      </div>
+    </div>
+  </div>
 
   <!-- 1. 6 Ready Demo Templates Modal -->
   <div class="modal-overlay" id="demosModal">
@@ -2420,10 +2606,12 @@
   <!-- 3. db.js IndexedDB storage manager -->
   <script src="lib/db.js"></script>
   <!-- 4. GifEngine with Chroma-Key Background Remover -->
-  <script src="js/gif-engine.js"></script>
+  <script src="js/gif-engine.js?v=2.6"></script>
   <!-- 5. AudioEngine with 6 copyright-free tracks -->
-  <script src="js/audio-engine.js"></script>
+  <script src="js/audio-engine.js?v=2.6"></script>
+  <!-- 5b. SmartMakerEngine (Background Vision & Depth Placement Brain) -->
+  <script src="js/smart-maker.js?v=2.6"></script>
   <!-- 6. Main Studio Interactive Application -->
-  <script src="js/studio.js"></script>
+  <script src="js/studio.js?v=2.6"></script>
 </body>
 </html>

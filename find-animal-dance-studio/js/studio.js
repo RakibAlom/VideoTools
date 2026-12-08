@@ -256,6 +256,31 @@ class AnimalDanceStudio {
     this.exportMediaRecorder = null;
     this.exportChunks = [];
     this.exportStartTime = 0;
+    this._lastExportObjectUrl = null;
+
+    // Preview Performance Offscreen Caches & Scratch Surface
+    this._previewBgCache = { canvas: document.createElement('canvas'), ctx: null, key: '' };
+    this._previewBgCache.ctx = this._previewBgCache.canvas.getContext('2d', { alpha: false });
+    this._previewOverlayCache = { canvas: document.createElement('canvas'), ctx: null, key: '' };
+    this._previewOverlayCache.ctx = this._previewOverlayCache.canvas.getContext('2d');
+    this._peekScratchCanvas = document.createElement('canvas');
+    this._peekScratchCtx = this._peekScratchCanvas.getContext('2d');
+    this._smartScanEffect = null;
+
+    // Smart Maker Default Options & Multi-Select State
+    this.selectedAnimalIds = new Set();
+    this._lastCheckedLayerIndex = null;
+    this.smartMakerOptions = {
+      count: 15,
+      preset: 'viral_reels',
+      titleHook: 'find_viral',
+      enableHalfBody: true,
+      enableAngleTilt: true,
+      enableCamoBlend: true,
+      enablePathCluster: true,
+      mixCharacters: false,
+      avoidEdges: true
+    };
 
     this.init();
   }
@@ -491,6 +516,7 @@ class AnimalDanceStudio {
     this.bg.img.crossOrigin = 'anonymous';
     this.bg.img.onload = () => {
       this.bg.isLoaded = true;
+      if (this._previewBgCache) this._previewBgCache.key = '';
     };
     this.bg.img.src = src;
 
@@ -647,7 +673,7 @@ class AnimalDanceStudio {
   seekVideoToTime(video, time) {
     return new Promise((resolve) => {
       if (!video || isNaN(time)) return resolve();
-      if (Math.abs(video.currentTime - time) < 0.015) {
+      if (Math.abs(video.currentTime - time) < 0.008) {
         return resolve();
       }
 
@@ -884,6 +910,10 @@ class AnimalDanceStudio {
         rotation: 0, // Clean 0° angle by default (user can change later)
         flipX: false, // Same as original GIF by default (no random flip)
         opacity: this.globalOpacity !== undefined ? this.globalOpacity : 1.0,
+        peekSide: 'none',
+        peekAmount: 1.0,
+        peekFeather: true,
+        contactShadow: 0,
         baseWidth: 100,
         baseHeight: 100
       });
@@ -893,6 +923,164 @@ class AnimalDanceStudio {
     this.updateTitleCount();
     this.renderLayerList();
     this.debouncedSaveState();
+  }
+
+  /**
+   * Smart Maker Brain: Scans background image/video frame and creates a complete
+   * depth-matched viral "Find the Hidden Animals" layout with half-body peeks,
+   * surface-angle tilt, varied scales, and natural shadow/opacity blending.
+   */
+  async runSmartMaker(customOpts = null) {
+    if (!window.smartMaker) {
+      this.showToast('Smart Maker engine is loading...', 'info');
+      return;
+    }
+    if (this._isRunningSmartMaker) return;
+    this._isRunningSmartMaker = true;
+
+    const opts = Object.assign({}, this.smartMakerOptions, customOpts || {});
+    this.smartMakerOptions = opts;
+
+    // Build character pool from active category if mixCharacters is enabled
+    let pool = [this.activeCharType || 'shuba_duck'];
+    if (opts.mixCharacters) {
+      const catCards = Array.from(document.querySelectorAll('.char-card'))
+        .map(el => el.dataset.char)
+        .filter(Boolean);
+      if (catCards.length > 0) {
+        pool = [this.activeCharType, ...catCards.filter(id => id !== this.activeCharType)].slice(0, 6);
+      }
+    }
+
+    const runBtn = document.getElementById('btnRunSmartMaker');
+    const quickBtn = document.getElementById('btnQuickSmartRescan');
+    const stageBtn = document.getElementById('btnStageSmartScan');
+    const statusLine = document.getElementById('smartApiStatusLine');
+    const prevRunHtml = runBtn ? runBtn.innerHTML : '';
+    const prevQuickHtml = quickBtn ? quickBtn.innerHTML : '';
+    const prevStageHtml = stageBtn ? stageBtn.innerHTML : '';
+
+    const setScanProgress = (msg) => {
+      if (runBtn) runBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${msg}`;
+      if (statusLine && msg) {
+        statusLine.textContent = msg;
+        statusLine.style.color = '#38bdf8';
+      }
+    };
+
+    if (runBtn) {
+      runBtn.disabled = true;
+      runBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Scanning Scene...';
+    }
+    if (quickBtn) {
+      quickBtn.disabled = true;
+      quickBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Scanning...';
+    }
+    if (stageBtn) {
+      stageBtn.disabled = true;
+      stageBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Scanning...';
+    }
+
+    let result;
+    try {
+      // Guard GIF preload with a 4s timeout so a slow asset never stalls Smart Maker
+      await Promise.race([
+        Promise.all(pool.map(id => this.ensureCharacterLoaded(id).catch(() => null))),
+        new Promise(resolve => setTimeout(resolve, 4000))
+      ]);
+
+      result = await window.smartMaker.generateSmartLayout(this, {
+        ...opts,
+        characterPool: pool,
+        onProgress: setScanProgress
+      });
+    } catch (err) {
+      console.warn('AI Vision fallback to clean offline geometry:', err);
+      const isCancelled = /aborted by user/i.test(err?.message || '');
+      if (isCancelled) {
+        this.showToast('Smart Scan cancelled.', 'info');
+        return;
+      }
+      if (statusLine) {
+        statusLine.textContent = `⚠ ${err.message} — using Offline Surface Scanner`;
+        statusLine.style.color = '#fbbf24';
+      }
+      this.showToast(`AI Vision notice: ${err.message}. Using Smart Surface Scanner.`, 'warning');
+      result = await window.smartMaker.generateSmartLayout(this, {
+        ...opts,
+        forceOffline: true,
+        characterPool: pool
+      });
+    } finally {
+      this._isRunningSmartMaker = false;
+      if (runBtn) { runBtn.disabled = false; runBtn.innerHTML = prevRunHtml; }
+      if (quickBtn) { quickBtn.disabled = false; quickBtn.innerHTML = prevQuickHtml; }
+      if (stageBtn) { stageBtn.disabled = false; stageBtn.innerHTML = prevStageHtml; }
+    }
+
+    if (!result || !Array.isArray(result.animals)) return;
+
+    this.animals = result.animals;
+    this.animalCount = this.animals.length;
+    this.selectedAnimalId = this.animals.length > 0 ? this.animals[0].id : null;
+
+    // Optional Viral Hook Title & Subtitle auto-update
+    if (opts.titleHook && opts.titleHook !== 'keep') {
+      const charWord = this.getCharacterPluralLabel(this.activeCharType, opts.mixCharacters).toUpperCase();
+      if (opts.titleHook === 'find_viral') {
+        this.title.text = `FIND ${this.animalCount} ${charWord}!`;
+        this.title.subtitle = '99% FAIL! CAN YOU SPOT ALL?';
+      } else if (opts.titleHook === 'spot_viral') {
+        this.title.text = `SPOT ${this.animalCount} ${charWord}!`;
+        this.title.subtitle = '99% FAIL! CAN YOU FIND ALL?';
+      }
+      this.title.showSubtitle = true;
+      this.syncTitleUI();
+    }
+
+    // Sync count controls & title
+    const slCount = document.getElementById('sliderAnimalCount');
+    const inCount = document.getElementById('inputAnimalCountExact');
+    const valCount = document.getElementById('animalCountVal');
+    if (slCount) slCount.value = this.animalCount;
+    if (inCount) inCount.value = this.animalCount;
+    if (valCount) valCount.textContent = this.animalCount;
+
+    this.updateTitleCount();
+    this.renderLayerList();
+    if (this.selectedAnimalId) {
+      const sel = this.animals.find(a => a.id === this.selectedAnimalId);
+      if (sel) this.updateInspectorUI(sel);
+    }
+
+    // Trigger sleek visual scan sweep on canvas (preview only)
+    this._smartScanEffect = { startTime: performance.now(), duration: 680 };
+    this._previewOverlayCache.key = '';
+
+    this.pushHistoryState(`Smart Maker (${this.animalCount} animals)`);
+    this.debouncedSaveState();
+
+    const s = result.stats;
+    const modeTag = result.engineUsed?.startsWith('groq') ? 'Groq Vision'
+      : result.engineUsed?.startsWith('gemini') ? 'Gemini Vision'
+      : result.engineUsed?.startsWith('semantic_preset') ? 'Scene Map'
+      : 'Surface Scanner';
+    this.showToast(
+      `🧠 ${modeTag}: placed ${s.total} (${s.heroCount} hero, ${s.peekingCount} peeking)!`,
+      'success'
+    );
+  }
+
+  getCharacterPluralLabel(charId = '', isMixed = false) {
+    if (isMixed) return 'Animals';
+    if (charId.includes('duck')) return 'Ducks';
+    if (charId.includes('cat') || charId.includes('popcat')) return 'Cats';
+    if (charId.includes('dog')) return 'Dogs';
+    if (charId.includes('capybara')) return 'Capybaras';
+    if (charId.includes('penguin')) return 'Penguins';
+    if (charId.includes('rabbit')) return 'Rabbits';
+    if (charId.includes('hamster')) return 'Hamsters';
+    return 'Animals';
   }
 
   sortAnimalsByDepth() {
@@ -1023,6 +1211,11 @@ class AnimalDanceStudio {
       scale: scale,
       rotation: 0, // 0 degree angle by default
       flipX: false,
+      opacity: this.globalOpacity !== undefined ? this.globalOpacity : 1.0,
+      peekSide: 'none',
+      peekAmount: 1.0,
+      peekFeather: true,
+      contactShadow: 0,
       baseWidth: 100,
       baseHeight: 100
     };
@@ -1483,7 +1676,15 @@ class AnimalDanceStudio {
     this.bg.panY = s.bg.panY;
 
     this.updateTitleCount();
+    this.syncTitleUI();
+    this.syncBackgroundUI();
+    this.syncWatermarkUI();
     this.renderLayerList();
+    const sel = this.animals.find(a => a.id === this.selectedAnimalId) || this.animals[0];
+    if (sel) {
+      this.selectedAnimalId = sel.id;
+      this.updateInspectorUI(sel);
+    }
     this.isApplyingHistory = false;
   }
 
@@ -1573,7 +1774,89 @@ class AnimalDanceStudio {
   }
 
   drawFrame(ctx, width, height, timeMs, cleanMode = false) {
-    this.drawFrameWithCache(ctx, width, height, timeMs, cleanMode, null, null);
+    // Use fast offscreen caches in live preview so static backdrop & heavy title/watermark
+    // text shadows don't re-rasterize 60 times every second.
+    let bgBitmap = null;
+    if (!this.bg.isVideo && this.bg.isLoaded && this.bg.img && this.bg.img.complete && this.bg.img.naturalWidth > 0) {
+      const bgKey = `${width}x${height}|${this.bg.presetId || ''}|${(this.bg.src || '').slice(0, 80)}|${this.bg.zoom}|${this.bg.panX}|${this.bg.panY}|${this.bg.brightness}|${this.bg.contrast}|${this.bg.saturation}`;
+      if (this._previewBgCache.key !== bgKey) {
+        if (this._previewBgCache.canvas.width !== width || this._previewBgCache.canvas.height !== height) {
+          this._previewBgCache.canvas.width = width;
+          this._previewBgCache.canvas.height = height;
+        }
+        this.renderBackground(this._previewBgCache.ctx, width, height);
+        this._previewBgCache.key = bgKey;
+      }
+      bgBitmap = this._previewBgCache.canvas;
+    }
+
+    let overlayBitmap = null;
+    const isDraggingOverlay = this.interaction && this.interaction.isDragging &&
+      (this.interaction.dragTarget === 'title' || this.interaction.dragTarget === 'watermark');
+    if (!isDraggingOverlay) {
+      const t = this.title;
+      const wm = this.watermark;
+      const ovKey = `${width}x${height}|c:${cleanMode ? 1 : 0}|m:${this.creatorMode ? 1 : 0}|` +
+        `${t.text}|${t.subtitle}|${t.showSubtitle}|${t.style}|${t.fontFamily}|${t.fontSize}|${t.textColor}|${t.strokeColor}|${t.strokeWidth}|` +
+        `${t.bgEnabled}|${t.bgColor}|${t.bgOpacity}|${t.bgRadius}|${t.bgPaddingX}|${t.bgPaddingY}|${t.bgBorderColor}|${t.bgBorderWidth}|${t.bgBorderOpacity}|` +
+        `${t.gradientEnabled}|${t.gradientColor1}|${t.gradientColor2}|${t.glowEnabled}|${t.glowColor}|${t.glowIntensity}|${t.shadowColor}|${t.shadowBlur}|${t.shadowOffsetY}|` +
+        `${t.subtitleFontFamily}|${t.subtitleFontSize}|${t.subtitleColor}|${t.subtitleStrokeColor}|${t.subtitleStrokeWidth}|${t.subtitleAllCaps}|` +
+        `${t.subtitleGlowEnabled}|${t.subtitleGlowColor}|${t.subtitleShadowBlur}|${t.subtitleShadowOffsetY}|` +
+        `${t.subtitleStyle}|${t.subtitleBgEnabled}|${t.subtitlePillColor}|${t.subtitleBgColor}|${t.subtitleBgOpacity}|${t.subtitleBgRadius}|` +
+        `${t.subtitleBgPaddingX}|${t.subtitleBgPaddingY}|${t.subtitleBorderColor}|${t.subtitleBorderWidth}|${t.subtitleBorderOpacity}|${t.showSubtitlePill}|` +
+        `${t.gap}|${t.rotation}|${t.subtitleRotation}|${t.nx}|${t.ny}|` +
+        `wm:${wm.enabled}|${wm.text}|${wm.fontFamily}|${wm.fontSize}|${wm.color}|${wm.opacity}|${wm.rotation}|${wm.showShadow}|${wm.style}|${wm.pillColor}|${wm.nx}|${wm.ny}`;
+
+      if (this._previewOverlayCache.key !== ovKey) {
+        if (this._previewOverlayCache.canvas.width !== width || this._previewOverlayCache.canvas.height !== height) {
+          this._previewOverlayCache.canvas.width = width;
+          this._previewOverlayCache.canvas.height = height;
+        }
+        const ovCtx = this._previewOverlayCache.ctx;
+        ovCtx.clearRect(0, 0, width, height);
+        this.renderTitle(ovCtx, width, height, cleanMode);
+        if (this.watermark.enabled) {
+          this.renderWatermark(ovCtx, width, height, cleanMode);
+        }
+        this._previewOverlayCache.key = ovKey;
+      }
+      overlayBitmap = this._previewOverlayCache.canvas;
+    }
+
+    this.drawFrameWithCache(ctx, width, height, timeMs, cleanMode, bgBitmap, overlayBitmap);
+
+    if (!cleanMode && this._smartScanEffect) {
+      this.renderSmartScanEffect(ctx, width, height);
+    }
+  }
+
+  renderSmartScanEffect(ctx, width, height) {
+    const fx = this._smartScanEffect;
+    if (!fx) return;
+    const elapsed = performance.now() - fx.startTime;
+    const progress = elapsed / fx.duration;
+    if (progress >= 1) {
+      this._smartScanEffect = null;
+      return;
+    }
+
+    const sweepY = progress * height;
+    const alpha = Math.sin(progress * Math.PI) * 0.85;
+    ctx.save();
+    const grad = ctx.createLinearGradient(0, sweepY - height * 0.10, 0, sweepY + 4);
+    grad.addColorStop(0, 'rgba(6, 182, 212, 0)');
+    grad.addColorStop(0.75, `rgba(6, 182, 212, ${(0.22 * alpha).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(56, 189, 248, ${(0.85 * alpha).toFixed(3)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, Math.max(0, sweepY - height * 0.10), width, height * 0.10 + 4);
+
+    ctx.strokeStyle = `rgba(165, 243, 252, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = Math.max(2, width / 270);
+    ctx.beginPath();
+    ctx.moveTo(0, sweepY);
+    ctx.lineTo(width, sweepY);
+    ctx.stroke();
+    ctx.restore();
   }
 
   drawFrameWithCache(ctx, width, height, timeMs, cleanMode = false, bgBitmap = null, overlayBitmap = null) {
@@ -1759,33 +2042,128 @@ class AnimalDanceStudio {
 
       const drawW = baseW * a.scale;
       const drawH = baseH * a.scale;
+      const alpha = a.opacity !== undefined ? a.opacity : 1.0;
+      const peekSide = a.peekSide || 'none';
+      const peekAmt = (a.peekAmount !== undefined && peekSide !== 'none') ? Math.max(0.2, Math.min(1.0, a.peekAmount)) : 1.0;
+      const isPeeking = peekSide !== 'none' && peekAmt < 0.99;
 
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate((a.rotation * Math.PI) / 180);
-      if (a.flipX) ctx.scale(-1, 1);
-      ctx.globalAlpha = a.opacity !== undefined ? a.opacity : 1.0;
 
-      if (frameCanvas) {
-        try {
-          ctx.drawImage(frameCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
-        } catch (err) {
-          const curFrameObj = gifData?.frames ? (window.gifEngine?.getFrameObject ? window.gifEngine.getFrameObject(gifData, effectiveTimeMs) : null) : null;
-          const fallbackCanvas = curFrameObj?.canvas || gifData?.frames?.[0]?.canvas;
-          if (fallbackCanvas) {
-            try { ctx.drawImage(fallbackCanvas, -drawW / 2, -drawH / 2, drawW, drawH); } catch (e) {}
-          }
-        }
-      } else {
-        // High-end smooth pulse placeholder for instant responsiveness
+      // Soft contact shadow grounded under full-body characters (or tucked near peek edge)
+      const shadowStrength = a.contactShadow || 0;
+      if (shadowStrength > 0 && alpha > 0.1) {
         ctx.save();
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.85)';
-        ctx.shadowColor = '#fbbf24';
-        ctx.shadowBlur = 8 * resScale;
+        ctx.globalAlpha = Math.min(1, alpha * shadowStrength);
+        const shRx = drawW * (isPeeking && (peekSide === 'left' || peekSide === 'right') ? 0.24 : 0.34);
+        const shRy = Math.max(2 * resScale, drawH * 0.09);
+        const shY = isPeeking && peekSide === 'bottom'
+          ? (-drawH / 2 + drawH * peekAmt)
+          : (drawH * 0.46);
+        const shGrad = ctx.createRadialGradient(0, shY, shRx * 0.1, 0, shY, shRx);
+        shGrad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+        shGrad.addColorStop(0.65, 'rgba(0, 0, 0, 0.28)');
+        shGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = shGrad;
         ctx.beginPath();
-        ctx.arc(0, 0, drawW * 0.35, 0, Math.PI * 2);
+        ctx.ellipse(0, shY, shRx, shRy, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
+      }
+
+      // Compute Half-Body Peek clipping box in unflipped local space so Left/Right stay intuitive
+      let clipX = -drawW / 2;
+      let clipY = -drawH / 2;
+      let clipW = drawW;
+      let clipH = drawH;
+      if (isPeeking) {
+        if (peekSide === 'bottom') {
+          clipH = drawH * peekAmt;
+        } else if (peekSide === 'top') {
+          clipY = drawH / 2 - drawH * peekAmt;
+          clipH = drawH * peekAmt;
+        } else if (peekSide === 'left') {
+          clipX = drawW / 2 - drawW * peekAmt;
+          clipW = drawW * peekAmt;
+        } else if (peekSide === 'right') {
+          clipW = drawW * peekAmt;
+        }
+        ctx.beginPath();
+        ctx.rect(clipX, clipY, clipW, clipH);
+        ctx.clip();
+      }
+
+      ctx.globalAlpha = alpha;
+
+      const drawSprite = (targetCtx, targetW, targetH) => {
+        if (frameCanvas) {
+          try {
+            targetCtx.drawImage(frameCanvas, -targetW / 2, -targetH / 2, targetW, targetH);
+          } catch (err) {
+            const curFrameObj = gifData?.frames ? (window.gifEngine?.getFrameObject ? window.gifEngine.getFrameObject(gifData, effectiveTimeMs) : null) : null;
+            const fallbackCanvas = curFrameObj?.canvas || gifData?.frames?.[0]?.canvas;
+            if (fallbackCanvas) {
+              try { targetCtx.drawImage(fallbackCanvas, -targetW / 2, -targetH / 2, targetW, targetH); } catch (e) {}
+            }
+          }
+        } else {
+          targetCtx.save();
+          targetCtx.fillStyle = 'rgba(251, 191, 36, 0.85)';
+          targetCtx.shadowColor = '#fbbf24';
+          targetCtx.shadowBlur = 8 * resScale;
+          targetCtx.beginPath();
+          targetCtx.arc(0, 0, targetW * 0.35, 0, Math.PI * 2);
+          targetCtx.fill();
+          targetCtx.restore();
+        }
+      };
+
+      if (isPeeking && a.peekFeather !== false && this._peekScratchCanvas && frameCanvas && drawW >= 6 && drawH >= 6) {
+        // Render into reusable scratch canvas to apply clean edge occlusion shading on the sprite itself
+        const sw = Math.max(8, Math.ceil(drawW));
+        const sh = Math.max(8, Math.ceil(drawH));
+        if (this._peekScratchCanvas.width < sw || this._peekScratchCanvas.height < sh) {
+          this._peekScratchCanvas.width = Math.max(sw, this._peekScratchCanvas.width);
+          this._peekScratchCanvas.height = Math.max(sh, this._peekScratchCanvas.height);
+        }
+        const sCtx = this._peekScratchCtx;
+        sCtx.save();
+        sCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sCtx.clearRect(0, 0, sw, sh);
+        sCtx.translate(sw / 2, sh / 2);
+        if (a.flipX) sCtx.scale(-1, 1);
+        drawSprite(sCtx, sw, sh);
+        sCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sCtx.globalCompositeOperation = 'source-atop';
+
+        const seamDepth = Math.max(4, Math.round((peekSide === 'left' || peekSide === 'right' ? sw : sh) * 0.16));
+        let grad = null;
+        if (peekSide === 'bottom') {
+          const seamY = sh * peekAmt;
+          grad = sCtx.createLinearGradient(0, seamY - seamDepth, 0, seamY);
+        } else if (peekSide === 'top') {
+          const seamY = sh * (1 - peekAmt);
+          grad = sCtx.createLinearGradient(0, seamY + seamDepth, 0, seamY);
+        } else if (peekSide === 'left') {
+          const seamX = sw * (1 - peekAmt);
+          grad = sCtx.createLinearGradient(seamX + seamDepth, 0, seamX, 0);
+        } else if (peekSide === 'right') {
+          const seamX = sw * peekAmt;
+          grad = sCtx.createLinearGradient(seamX - seamDepth, 0, seamX, 0);
+        }
+        if (grad) {
+          grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+          grad.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
+          sCtx.fillStyle = grad;
+          sCtx.fillRect(0, 0, sw, sh);
+        }
+        sCtx.restore();
+
+        ctx.drawImage(this._peekScratchCanvas, 0, 0, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else {
+        if (a.flipX) ctx.scale(-1, 1);
+        drawSprite(ctx, drawW, drawH);
       }
       ctx.restore();
 
@@ -1825,7 +2203,13 @@ class AnimalDanceStudio {
     ctx.textBaseline = 'middle';
     ctx.fillText(`${a.index}`, badgeX, badgeY);
 
-    if (!isSelected && a.scale < 0.25) {
+    if (!isSelected && this.selectedAnimalIds && this.selectedAnimalIds.has(a.id)) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(-boxHalfW, -boxHalfH, boxHalfW * 2, boxHalfH * 2);
+      ctx.setLineDash([]);
+    } else if (!isSelected && a.scale < 0.25) {
       // Subtle locator ring & center dot for tiny unselected animals so creators never lose track of them!
       ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
       ctx.lineWidth = 1.5;
@@ -3838,10 +4222,10 @@ class AnimalDanceStudio {
       });
     }
 
-    // Count Presets & Inputs
-    document.querySelectorAll('.preset-chip[data-count]').forEach(chip => {
+    // Count Presets & Inputs (scoped away from Smart Maker modal chips)
+    document.querySelectorAll('.preset-chip[data-count]:not(.smart-count-chip)').forEach(chip => {
       chip.addEventListener('click', () => {
-        document.querySelectorAll('.preset-chip[data-count]').forEach(c => c.classList.remove('active'));
+        document.querySelectorAll('.preset-chip[data-count]:not(.smart-count-chip)').forEach(c => c.classList.remove('active'));
         chip.classList.add('active');
         const count = parseInt(chip.dataset.count);
         this.generateAnimals(count, true);
@@ -5977,6 +6361,245 @@ class AnimalDanceStudio {
       }
     });
 
+    const btnSmartRelocate = document.getElementById('btnInspectSmartRelocate');
+    if (btnSmartRelocate) {
+      btnSmartRelocate.addEventListener('click', () => {
+        const a = this.animals.find(item => item.id === this.selectedAnimalId);
+        if (!a || !window.smartMaker) return;
+        const relocated = window.smartMaker.relocateSingleAnimal(this, a);
+        if (relocated) {
+          a.nx = relocated.nx;
+          a.ny = relocated.ny;
+          a.rotation = relocated.rotation;
+          a.flipX = relocated.flipX;
+          a.peekSide = relocated.peekSide;
+          a.peekAmount = relocated.peekAmount;
+          this.sortAnimalsByDepth();
+          this.updateInspectorUI(a);
+          this.renderLayerList();
+          this.pushHistoryState(`Smart-move Animal #${a.index}`);
+          this.debouncedSaveState();
+          this.showToast(`✨ Animal #${a.index} smart-moved to a clean spot!`, 'info');
+        }
+      });
+    }
+
+    // Batch Multi-Select & Flip Controls in Layers Dock
+    const chkSelectAll = document.getElementById('chkSelectAllLayers');
+    if (chkSelectAll) {
+      chkSelectAll.addEventListener('change', (e) => {
+        if (e.target.checked) {
+          this.animals.forEach(a => this.selectedAnimalIds.add(a.id));
+        } else {
+          this.selectedAnimalIds.clear();
+        }
+        this.renderLayerList();
+      });
+    }
+    const btnBatchFlipOn = document.getElementById('btnBatchFlipOn');
+    if (btnBatchFlipOn) btnBatchFlipOn.addEventListener('click', () => this.batchFlipSelected('on'));
+    const btnBatchFlipOff = document.getElementById('btnBatchFlipOff');
+    if (btnBatchFlipOff) btnBatchFlipOff.addEventListener('click', () => this.batchFlipSelected('off'));
+    const btnBatchFlipToggle = document.getElementById('btnBatchFlipToggle');
+    if (btnBatchFlipToggle) btnBatchFlipToggle.addEventListener('click', () => this.batchFlipSelected('toggle'));
+
+    // Inspector Half-Body Peek & Contact Shadow Controls
+    document.querySelectorAll('.inspect-peek-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const a = this.animals.find(item => item.id === this.selectedAnimalId);
+        if (!a) return;
+        const side = btn.dataset.peek || 'none';
+        a.peekSide = side;
+        if (side !== 'none' && (a.peekAmount === undefined || a.peekAmount >= 0.99)) {
+          a.peekAmount = 0.62;
+        } else if (side === 'none') {
+          a.peekAmount = 1.0;
+        }
+        this.updateInspectorUI(a);
+        this.renderLayerList();
+        this.pushHistoryState('Adjust Half-Body Peek');
+        this.debouncedSaveState();
+      });
+    });
+
+    const syncPeekAmount = (val) => {
+      const a = this.animals.find(item => item.id === this.selectedAnimalId);
+      if (!a) return;
+      const pct = Math.max(25, Math.min(100, parseInt(val, 10) || 100));
+      a.peekAmount = parseFloat((pct / 100).toFixed(2));
+      if (pct < 100 && (!a.peekSide || a.peekSide === 'none')) {
+        a.peekSide = 'bottom';
+      }
+      const sl = document.getElementById('sliderInspectPeekAmt');
+      const lbl = document.getElementById('inspectPeekAmtVal');
+      if (sl) sl.value = pct;
+      if (lbl) lbl.textContent = `${pct}%`;
+      this.updateInspectorUI(a);
+      this.debouncedSaveState();
+    };
+    const slPeekAmt = document.getElementById('sliderInspectPeekAmt');
+    if (slPeekAmt) slPeekAmt.addEventListener('input', (e) => syncPeekAmount(e.target.value));
+
+    const syncContactShadow = (val) => {
+      const a = this.animals.find(item => item.id === this.selectedAnimalId);
+      if (!a) return;
+      const pct = Math.max(0, Math.min(100, parseInt(val, 10) || 0));
+      a.contactShadow = parseFloat((pct / 100).toFixed(2));
+      const sl = document.getElementById('sliderInspectShadow');
+      const lbl = document.getElementById('inspectShadowVal');
+      if (sl) sl.value = pct;
+      if (lbl) lbl.textContent = `${pct}%`;
+      this.debouncedSaveState();
+    };
+    const slShadow = document.getElementById('sliderInspectShadow');
+    if (slShadow) slShadow.addEventListener('input', (e) => syncContactShadow(e.target.value));
+
+    // Smart Maker Modal & Quick Trigger Listeners
+    const openSmartModal = () => {
+      const modal = document.getElementById('smartMakerModal');
+      if (!modal) return;
+      this.syncSmartMakerModalUI();
+      modal.classList.add('active');
+    };
+    const btnHeaderSmart = document.getElementById('btnOpenSmartMaker');
+    if (btnHeaderSmart) btnHeaderSmart.addEventListener('click', openSmartModal);
+    const btnTabSmart = document.getElementById('btnOpenSmartMakerTab');
+    if (btnTabSmart) btnTabSmart.addEventListener('click', openSmartModal);
+    const btnCloseSmart = document.getElementById('btnCloseSmartMakerModal');
+    if (btnCloseSmart) {
+      btnCloseSmart.addEventListener('click', () => {
+        window.smartMaker?.abortCurrentRequest();
+        document.getElementById('smartMakerModal')?.classList.remove('active');
+      });
+    }
+
+    const smModal = document.getElementById('smartMakerModal');
+    if (smModal) {
+      smModal.addEventListener('click', (e) => {
+        if (e.target === smModal) {
+          window.smartMaker?.abortCurrentRequest();
+          smModal.classList.remove('active');
+        }
+      });
+    }
+
+    document.querySelectorAll('.smart-count-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cnt = parseInt(btn.dataset.count, 10) || 15;
+        this.smartMakerOptions.count = cnt;
+        const inCnt = document.getElementById('inputSmartCount');
+        if (inCnt) inCnt.value = cnt;
+        document.querySelectorAll('.smart-count-chip').forEach(c => c.classList.toggle('active', c === btn));
+      });
+    });
+
+    const inSmartCount = document.getElementById('inputSmartCount');
+    if (inSmartCount) {
+      inSmartCount.addEventListener('input', (e) => {
+        const cnt = Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 15));
+        this.smartMakerOptions.count = cnt;
+        document.querySelectorAll('.smart-count-chip').forEach(c => {
+          c.classList.toggle('active', parseInt(c.dataset.count, 10) === cnt);
+        });
+      });
+    }
+
+    document.querySelectorAll('.smart-preset-card').forEach(card => {
+      card.addEventListener('click', () => {
+        this.smartMakerOptions.preset = card.dataset.preset || 'viral_reels';
+        document.querySelectorAll('.smart-preset-card').forEach(c => c.classList.toggle('active', c === card));
+      });
+    });
+
+    const readSmartMakerModalOptions = () => {
+      const cntEl = document.getElementById('inputSmartCount');
+      const hookEl = document.getElementById('selectSmartTitleHook');
+      const keyEl = document.getElementById('inputSmartGeminiKey');
+      const apiKey = keyEl ? keyEl.value.trim() : (window.smartMaker?.getSavedApiKey() || '');
+      if (keyEl && window.smartMaker) window.smartMaker.saveApiKey(apiKey);
+      return {
+        count: Math.max(1, Math.min(60, parseInt(cntEl?.value, 10) || this.smartMakerOptions.count || 15)),
+        preset: document.querySelector('.smart-preset-card.active')?.dataset.preset || this.smartMakerOptions.preset || 'viral_reels',
+        titleHook: hookEl ? hookEl.value : 'find_viral',
+        enableHalfBody: document.getElementById('chkSmartHalfBody')?.checked !== false,
+        enableAngleTilt: document.getElementById('chkSmartAngleTilt')?.checked !== false,
+        enableCamoBlend: document.getElementById('chkSmartCamoBlend')?.checked !== false,
+        enablePathCluster: document.getElementById('chkSmartPathCluster')?.checked !== false,
+        mixCharacters: !!document.getElementById('chkSmartMixChars')?.checked,
+        apiKey,
+        avoidEdges: true
+      };
+    };
+
+    const btnSaveGeminiKey = document.getElementById('btnSaveSmartGeminiKey');
+    if (btnSaveGeminiKey) {
+      btnSaveGeminiKey.addEventListener('click', () => {
+        const keyEl = document.getElementById('inputSmartGeminiKey');
+        const val = keyEl ? keyEl.value.trim() : '';
+        window.smartMaker?.saveApiKey(val);
+        this.syncSmartMakerModalUI();
+        const st = document.getElementById('smartApiStatusLine');
+        if (st) {
+          st.textContent = val ? 'Saved locally. Click Test to verify connection.' : 'Cleared API key (Offline Scanner active).';
+          st.style.color = val ? '#38bdf8' : 'var(--text-muted)';
+        }
+        this.showToast(val ? '🤖 Vision API key saved!' : 'Cleared API key (Offline Scanner active)', 'info');
+      });
+    }
+
+    const btnTestGeminiKey = document.getElementById('btnTestSmartGeminiKey');
+    if (btnTestGeminiKey) {
+      btnTestGeminiKey.addEventListener('click', async () => {
+        const keyEl = document.getElementById('inputSmartGeminiKey');
+        const val = keyEl ? keyEl.value.trim() : (window.smartMaker?.getSavedApiKey() || '');
+        const st = document.getElementById('smartApiStatusLine');
+        if (val && window.smartMaker) window.smartMaker.saveApiKey(val);
+        this.syncSmartMakerModalUI();
+        btnTestGeminiKey.disabled = true;
+        btnTestGeminiKey.textContent = '...';
+        if (st) {
+          st.textContent = 'Checking API key...';
+          st.style.color = '#94a3b8';
+        }
+        try {
+          const check = await window.smartMaker.testVisionApiKey(val);
+          if (st) {
+            st.textContent = check.ok ? `✅ ${check.message}` : `❌ ${check.message}`;
+            st.style.color = check.ok ? '#34d399' : '#fb7185';
+          }
+          this.showToast(check.message, check.ok ? 'success' : 'error');
+        } catch (err) {
+          if (st) {
+            st.textContent = `❌ Network/CORS error: ${err.message}`;
+            st.style.color = '#fb7185';
+          }
+          this.showToast(`API Test error: ${err.message}`, 'error');
+        } finally {
+          btnTestGeminiKey.disabled = false;
+          btnTestGeminiKey.textContent = 'Test';
+        }
+      });
+    }
+
+    const btnRunSmart = document.getElementById('btnRunSmartMaker');
+    if (btnRunSmart) {
+      btnRunSmart.addEventListener('click', async () => {
+        const opts = readSmartMakerModalOptions();
+        try {
+          await this.runSmartMaker(opts);
+        } finally {
+          document.getElementById('smartMakerModal')?.classList.remove('active');
+        }
+      });
+    }
+
+    const btnQuickSmartRescan = document.getElementById('btnQuickSmartRescan');
+    if (btnQuickSmartRescan) {
+      btnQuickSmartRescan.addEventListener('click', () => {
+        this.runSmartMaker({ count: this.animals.length || this.smartMakerOptions.count || 15 });
+      });
+    }
+
     // Project Save / Load & Auto-Save Session
     document.getElementById('btnSaveProjectJson').addEventListener('click', () => this.saveProjectJson());
     document.getElementById('inputLoadProject').addEventListener('change', (e) => this.loadProjectJson(e.target.files[0]));
@@ -7535,6 +8158,14 @@ class AnimalDanceStudio {
 
   renderLayerList() {
     const container = document.getElementById('layerListScroller');
+    // Prune any multi-selected IDs that no longer exist
+    const validIds = new Set(this.animals.map(a => a.id));
+    if (this.selectedAnimalIds) {
+      for (const id of Array.from(this.selectedAnimalIds)) {
+        if (!validIds.has(id)) this.selectedAnimalIds.delete(id);
+      }
+    }
+
     // Update layer count indicators
     const count = this.animals.length;
     const countEl = document.getElementById('totalAnimalLayerCount');
@@ -7551,13 +8182,20 @@ class AnimalDanceStudio {
     for (let i = this.animals.length - 1; i >= 0; i--) {
       const a = this.animals[i];
       const isSelected = a.id === this.selectedAnimalId;
+      const isMultiChecked = this.selectedAnimalIds && this.selectedAnimalIds.has(a.id);
+
+      const peekBadge = (a.peekSide && a.peekSide !== 'none' && (a.peekAmount ?? 1) < 0.99)
+        ? `<span style="font-size:0.62rem; padding:1px 5px; border-radius:4px; background:rgba(6,182,212,0.18); color:#38bdf8; border:1px solid rgba(6,182,212,0.35); margin-left:4px;">Peek</span>`
+        : '';
+      const flipBadge = a.flipX ? `<span class="layer-flipped-tag">Flip</span>` : '';
 
       const card = document.createElement('div');
-      card.className = `layer-item-card ${isSelected ? 'selected' : ''}`;
+      card.className = `layer-item-card ${isSelected ? 'selected' : ''} ${isMultiChecked ? 'multi-checked' : ''}`;
       card.innerHTML = `
         <div class="layer-info">
+          <input type="checkbox" class="layer-select-cb" ${isMultiChecked ? 'checked' : ''} title="Select for batch flip">
           <span class="layer-badge">${a.index}</span>
-          <span class="layer-name">Animal #${a.index} (${Math.round(a.scale * 100)}%)</span>
+          <span class="layer-name">Animal #${a.index} (${Math.round(a.scale * 100)}%)${peekBadge}${flipBadge}</span>
         </div>
         <div class="layer-actions">
           <button class="btn btn-secondary btn-sm" title="${a.flipX ? 'Flipped Horizontally (Click to restore)' : 'Original Orientation (Click to flip)'}" style="${a.flipX ? 'color:#38bdf8; border-color:#38bdf8; background:rgba(56,189,248,0.18);' : ''}" onclick="studio.toggleFlipAnimal('${a.id}')">
@@ -7571,15 +8209,94 @@ class AnimalDanceStudio {
           </button>
         </div>
       `;
+
+      const cb = card.querySelector('.layer-select-cb');
+      if (cb) {
+        cb.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const checked = cb.checked;
+          if (e.shiftKey && this._lastCheckedLayerIndex !== null) {
+            const start = Math.min(this._lastCheckedLayerIndex, i);
+            const end = Math.max(this._lastCheckedLayerIndex, i);
+            for (let k = start; k <= end; k++) {
+              const target = this.animals[k];
+              if (target) {
+                if (checked) this.selectedAnimalIds.add(target.id);
+                else this.selectedAnimalIds.delete(target.id);
+              }
+            }
+          } else {
+            if (checked) this.selectedAnimalIds.add(a.id);
+            else this.selectedAnimalIds.delete(a.id);
+          }
+          this._lastCheckedLayerIndex = i;
+          this.renderLayerList();
+        });
+      }
+
       card.addEventListener('click', (e) => {
-        if (e.target.closest('button')) return;
+        if (e.target.closest('button') || e.target.closest('.layer-select-cb')) return;
         this.selectedAnimalId = a.id;
         this.updateInspectorUI(a);
         this.renderLayerList();
       });
       container.appendChild(card);
     }
-    container.scrollTop = scrollPos;
+    if (container) container.scrollTop = scrollPos;
+    this.updateBatchSelectionBar();
+  }
+
+  updateBatchSelectionBar() {
+    const selCount = this.selectedAnimalIds ? this.selectedAnimalIds.size : 0;
+    const total = this.animals.length;
+    const chkAll = document.getElementById('chkSelectAllLayers');
+    const lbl = document.getElementById('batchSelectedCountText');
+    const btnOn = document.getElementById('btnBatchFlipOn');
+    const btnOff = document.getElementById('btnBatchFlipOff');
+    const btnTog = document.getElementById('btnBatchFlipToggle');
+
+    if (chkAll) {
+      chkAll.checked = total > 0 && selCount === total;
+      chkAll.indeterminate = selCount > 0 && selCount < total;
+    }
+    if (lbl) {
+      lbl.textContent = selCount > 0 ? `${selCount} selected` : '0 selected';
+      lbl.classList.toggle('has-selection', selCount > 0);
+    }
+    const disabled = selCount === 0;
+    if (btnOn) btnOn.disabled = disabled;
+    if (btnOff) btnOff.disabled = disabled;
+    if (btnTog) btnTog.disabled = disabled;
+  }
+
+  batchFlipSelected(mode = 'toggle') {
+    if (!this.selectedAnimalIds || this.selectedAnimalIds.size === 0) {
+      this.showToast('Select 1 or more GIFs using the checkboxes first!', 'info');
+      return;
+    }
+    let changed = 0;
+    this.animals.forEach(a => {
+      if (!this.selectedAnimalIds.has(a.id)) return;
+      if (mode === 'on') a.flipX = true;
+      else if (mode === 'off') a.flipX = false;
+      else a.flipX = !a.flipX;
+      changed++;
+    });
+
+    if (this.selectedAnimalId) {
+      const active = this.animals.find(item => item.id === this.selectedAnimalId);
+      if (active) this.updateInspectorUI(active);
+    }
+    this.renderLayerList();
+    this.pushHistoryState(`Batch ${mode === 'off' ? 'remove flip' : 'flip'} (${changed} GIFs)`);
+    this.debouncedSaveState();
+
+    const msg = mode === 'on'
+      ? `↔ Flipped ${changed} selected GIF${changed > 1 ? 's' : ''}!`
+      : mode === 'off'
+      ? `↩ Removed flip on ${changed} selected GIF${changed > 1 ? 's' : ''}!`
+      : `🔁 Swapped flip on ${changed} selected GIF${changed > 1 ? 's' : ''}!`;
+    this.showToast(msg, 'success');
   }
 
   updateInspectorUI(animal) {
@@ -7622,6 +8339,69 @@ class AnimalDanceStudio {
       const sp = parseFloat(btn.dataset.speed);
       btn.classList.toggle('active', sp === (animal.animSpeed || curSpeed));
     });
+
+    // Half-Body Peek & Contact Shadow Sync
+    const pSide = animal.peekSide || 'none';
+    const pAmtPct = pSide === 'none' ? 100 : Math.round((animal.peekAmount !== undefined ? animal.peekAmount : 0.65) * 100);
+    document.querySelectorAll('.inspect-peek-chip').forEach(btn => {
+      btn.classList.toggle('active', (btn.dataset.peek || 'none') === pSide);
+    });
+    const slPeek = document.getElementById('sliderInspectPeekAmt');
+    const lblPeek = document.getElementById('inspectPeekAmtVal');
+    if (slPeek) slPeek.value = pAmtPct;
+    if (lblPeek) lblPeek.textContent = pSide === 'none' ? '100% (Full)' : `${pAmtPct}%`;
+
+    const shPct = Math.round((animal.contactShadow || 0) * 100);
+    const slSh = document.getElementById('sliderInspectShadow');
+    const lblSh = document.getElementById('inspectShadowVal');
+    if (slSh) slSh.value = shPct;
+    if (lblSh) lblSh.textContent = `${shPct}%`;
+  }
+
+  syncSmartMakerModalUI() {
+    const curCount = this.animals.length || this.smartMakerOptions.count || 15;
+    const inCnt = document.getElementById('inputSmartCount');
+    if (inCnt) inCnt.value = curCount;
+    document.querySelectorAll('.smart-count-chip').forEach(c => {
+      c.classList.toggle('active', parseInt(c.dataset.count, 10) === curCount);
+    });
+
+    const scanImg = document.getElementById('smartScanPreviewImg');
+    const scanMeta = document.getElementById('smartScanBgMeta');
+    if (scanImg) {
+      try {
+        const thumbCanvas = document.createElement('canvas');
+        const ratio = (this.canvasWidth || 1080) / (this.canvasHeight || 1920);
+        thumbCanvas.width = ratio >= 1 ? 160 : Math.round(160 * ratio);
+        thumbCanvas.height = ratio >= 1 ? Math.round(160 / ratio) : 160;
+        const tCtx = thumbCanvas.getContext('2d');
+        this.renderBackground(tCtx, thumbCanvas.width, thumbCanvas.height);
+        scanImg.src = thumbCanvas.toDataURL('image/jpeg', 0.82);
+        scanImg.style.display = 'block';
+      } catch (e) {}
+    }
+    if (scanMeta) {
+      const kind = this.bg.isVideo ? 'Video Backdrop' : 'Image Backdrop';
+      scanMeta.textContent = `${kind} • ${this.aspectRatio} • Ready to Scan`;
+    }
+    const keyEl = document.getElementById('inputSmartGeminiKey');
+    const savedKey = window.smartMaker ? window.smartMaker.getSavedApiKey() : '';
+    if (keyEl && document.activeElement !== keyEl) {
+      keyEl.value = savedKey;
+    }
+    const modeBadge = document.getElementById('smartAiModeBadge');
+    if (modeBadge) {
+      if (savedKey) {
+        modeBadge.textContent = savedKey.startsWith('gsk_') ? '🤖 Groq Vision Active' : '🤖 Gemini Vision Active';
+        modeBadge.style.color = '#34d399';
+      } else if (!this.bg?.isVideo && window.smartMaker?.getBuiltinPresetSpots?.(this.bg?.presetId)) {
+        modeBadge.textContent = '🏠 Semantic Scene Map Ready';
+        modeBadge.style.color = '#38bdf8';
+      } else {
+        modeBadge.textContent = '📐 Offline Surface Scanner';
+        modeBadge.style.color = '#fbbf24';
+      }
+    }
   }
 
   locateAnimal(id) {
@@ -8418,7 +9198,12 @@ class AnimalDanceStudio {
   }
 
   finalizeExportDownload(blob, fileExt = 'mp4') {
+    if (this._lastExportObjectUrl) {
+      try { URL.revokeObjectURL(this._lastExportObjectUrl); } catch (e) {}
+      this._lastExportObjectUrl = null;
+    }
     const url = URL.createObjectURL(blob);
+    this._lastExportObjectUrl = url;
     const downloadBtn = document.getElementById('btnDownloadExportedVideo');
     downloadBtn.href = url;
     downloadBtn.download = `find-${this.animals.length}-animals_${this.resolutionPreset}_SmartBrain.${fileExt}`;
@@ -8439,7 +9224,7 @@ class AnimalDanceStudio {
     document.getElementById('btnCancelExport').style.display = 'none';
     this.isExporting = false;
     this.lastFrameTime = performance.now();
-    requestAnimationFrame(this.renderLoop.bind(this));
+    requestAnimationFrame(this._boundRenderLoop);
     this.showToast(`🎉 Video Export Complete (${mbSize} MB)!`, 'success');
 
     // Automatically trigger instant browser download to user's device
@@ -8826,201 +9611,107 @@ class AnimalDanceStudio {
       }
     };
 
-    // PREPARE SMOOTH HARDWARE PLAYBACK:
-    // Real-time sequential playback eliminates 100% of seek latency, decoder freezing, and frame stalls!
+    // PREPARE DETERMINISTIC FRAME-LOCKED HARDWARE EXPORT:
+    // Pausing video backdrop & stepping deterministically eliminates frame skips, duplicates & drift!
     const prevBgMuted = (this.bg.video && typeof this.bg.video.muted === 'boolean') ? this.bg.video.muted : true;
+    const vidDur = (this.bg.isVideo && this.bg.duration > 0 && isFinite(this.bg.duration))
+      ? this.bg.duration
+      : ((this.bg.video && isFinite(this.bg.video.duration) && this.bg.video.duration > 0) ? this.bg.video.duration : 10);
+
     if (this.bg.isVideo && this.bg.video) {
-      this.bg.video.muted = true; // silent during export recording
-      this.bg.video.loop = true;  // hardware-accelerated seamless looping
-      this.bg.video.currentTime = 0;
+      this.bg.video.muted = true;
+      this.bg.video.loop = true;
       try {
-        await this.bg.video.play();
+        this.bg.video.pause();
+        await this.seekVideoToTime(this.bg.video, 0);
       } catch (e) {
-        console.warn('Video background auto-play in export notice:', e);
+        console.warn('Video background export seek init notice:', e);
       }
     }
 
-    if (this.bg.isVideo) {
-      // =======================================================================
-      // REAL-TIME SYNCHRONIZED PLAYBACK LOOP (100% BUTTER-SMOOTH FOR VIDEO BG)
-      // =======================================================================
-      let f = 0;
-      const tStart = performance.now();
-      const frameIntervalMs = 1000 / targetFps;
-
-      await new Promise((resolve, reject) => {
-        const encodeTick = async () => {
-          if (!this.isExporting) {
-            try { videoEncoder.close(); } catch (e) {}
-            if (audioEncoder) { try { audioEncoder.close(); } catch (e) {} }
-            this.activeVideoEncoder = null;
-            this.activeAudioEncoder = null;
-            if (staticBgBitmap && typeof staticBgBitmap.close === 'function') {
-              try { staticBgBitmap.close(); } catch (e) {}
-            }
-            if (staticOverlayBitmap && typeof staticOverlayBitmap.close === 'function') {
-              try { staticOverlayBitmap.close(); } catch (e) {}
-            }
-            if (this.bg.isVideo && this.bg.video) {
-              try {
-                this.bg.video.pause();
-                this.bg.video.muted = prevBgMuted;
-              } catch (e) {}
-            }
-            return reject(new Error('Export cancelled'));
-          }
-          if (videoEncoderError) return reject(videoEncoderError);
-          if (audioEncoderError) return reject(audioEncoderError);
-
-          const elapsedMs = performance.now() - tStart;
-
-          // Render strictly paced frames matching the playback clock
-          while (f < totalFrames && (f === 0 || elapsedMs >= (f * frameIntervalMs) - 3)) {
-            // Guard against encoder queue buildup on mobile
-            if (videoEncoder.encodeQueueSize > 3) {
-              break;
-            }
-
-            const frameTimeMs = (f / targetFps) * 1000;
-            const isRevealSection = this.appendRevealEnding && (frameTimeMs >= this.videoDuration * 1000);
-            const prevReveal = this.answerRevealMode;
-            if (isRevealSection) this.answerRevealMode = true;
-
-            // Ensure video element stays playing and softly resync only if heavily drifted (>0.75s)
-            if (this.bg.video) {
-              if (this.bg.video.paused) {
-                this.bg.video.play().catch(() => {});
-              }
-              const vidDur = (this.bg.duration > 0 && isFinite(this.bg.duration)) ? this.bg.duration : 10;
-              const expectedTime = (frameTimeMs / 1000) % vidDur;
-              const timeDiff = Math.abs(this.bg.video.currentTime - expectedTime);
-              const effectiveDiff = Math.min(timeDiff, Math.abs(timeDiff - vidDur));
-              if (effectiveDiff > 0.75) {
-                try { this.bg.video.currentTime = expectedTime; } catch (e) {}
-              }
-            }
-
-            this.drawFrameWithCache(frameCtx, safeW, safeH, frameTimeMs, true, staticBgBitmap, staticOverlayBitmap);
-            this.answerRevealMode = prevReveal;
-
-            const timestampUs = f * frameIntervalUs;
-            const vFrame = new VideoFrame(frameCanvas, {
-              timestamp: timestampUs,
-              duration: frameIntervalUs
-            });
-
-            videoEncoder.encode(vFrame, { keyFrame: (f % keyFrameInterval === 0) });
-            vFrame.close();
-
-            // Interleave audio in lockstep with video progress
-            if (audioEncoder) {
-              const nextVideoTimeSec = (f + 1) / targetFps;
-              feedAudioUpTo(Math.round(nextVideoTimeSec * sampleRate));
-            }
-
-            f++;
-          }
-
-          // Live preview and progress UI update
-          const progress = Math.min(1.0, f / totalFrames);
-          bar.style.width = `${Math.round(progress * 100)}%`;
-          pct.textContent = `${Math.round(progress * 100)}%`;
-          framesLabel.textContent = `${((f) / targetFps).toFixed(1)}s / ${totalSeconds.toFixed(1)}s (${f}/${totalFrames} frames)`;
-          const eta = progress > 0 ? Math.max(0, Math.round(((elapsedMs / progress) - elapsedMs) / 1000)) : 0;
-          etaLabel.textContent = `ETA: ${eta}s`;
-          const previewInterval = this.isMobile ? 4 : 3;
-          if (f % previewInterval === 0 || f >= totalFrames) {
-            livePreviewCtx.drawImage(frameCanvas, 0, 0, livePreviewCanvas.width, livePreviewCanvas.height);
-          }
-
-          if (f < totalFrames) {
-            requestAnimationFrame(encodeTick);
-          } else {
-            resolve();
-          }
-        };
-
-        requestAnimationFrame(encodeTick);
-      });
-    } else {
-      // =======================================================================
-      // FAST DETERMINISTIC LOOP (FOR STATIC IMAGE BACKDROPS - FINISHES IN 2s)
-      // =======================================================================
-      for (let f = 0; f < totalFrames; f++) {
-        if (!this.isExporting) {
-          try { videoEncoder.close(); } catch (e) {}
-          if (audioEncoder) { try { audioEncoder.close(); } catch (e) {} }
-          this.activeVideoEncoder = null;
-          this.activeAudioEncoder = null;
-          if (staticBgBitmap && typeof staticBgBitmap.close === 'function') {
-            try { staticBgBitmap.close(); } catch (e) {}
-          }
-          if (staticOverlayBitmap && typeof staticOverlayBitmap.close === 'function') {
-            try { staticOverlayBitmap.close(); } catch (e) {}
-          }
-          return;
+    // UNIFIED DETERMINISTIC EXPORT LOOP (100% Frame-Accurate for Image & Video Backdrops)
+    for (let f = 0; f < totalFrames; f++) {
+      if (!this.isExporting) {
+        try { videoEncoder.close(); } catch (e) {}
+        if (audioEncoder) { try { audioEncoder.close(); } catch (e) {} }
+        this.activeVideoEncoder = null;
+        this.activeAudioEncoder = null;
+        if (staticBgBitmap && typeof staticBgBitmap.close === 'function') {
+          try { staticBgBitmap.close(); } catch (e) {}
         }
-        if (videoEncoderError) throw videoEncoderError;
-        if (audioEncoderError) throw audioEncoderError;
-
-        // CRITICAL MOBILE & 4K/2K STABILITY: Strict Backpressure Queue Throttling
-        // At 4K, 1 uncompressed RGBA frame = 33MB. Limiting queue to <= 1 frame prevents memory buildup
-        // 100% eliminates thermal overheating, mobile freeze, and phone reboot!
-        const maxQueue = (safeMaxDim >= 2560 || this.isMobile) ? 1 : 2;
-        while (videoEncoder.encodeQueueSize > maxQueue) {
-          if (!this.isExporting) return;
-          await new Promise(resolve => {
-            let done = false;
-            const finish = () => {
-              if (!done) {
-                done = true;
-                resolve();
-              }
-            };
-            try {
-              videoEncoder.ondequeue = finish;
-            } catch (e) {}
-            setTimeout(finish, 16);
-          });
+        if (staticOverlayBitmap && typeof staticOverlayBitmap.close === 'function') {
+          try { staticOverlayBitmap.close(); } catch (e) {}
         }
+        if (this.bg.isVideo && this.bg.video) {
+          try {
+            this.bg.video.pause();
+            this.bg.video.muted = prevBgMuted;
+          } catch (e) {}
+        }
+        return;
+      }
+      if (videoEncoderError) throw videoEncoderError;
+      if (audioEncoderError) throw audioEncoderError;
 
-        const frameTimeMs = (f / targetFps) * 1000;
-        const isRevealSection = this.appendRevealEnding && (frameTimeMs >= this.videoDuration * 1000);
-        const prevReveal = this.answerRevealMode;
-        if (isRevealSection) this.answerRevealMode = true;
-
-        this.drawFrameWithCache(frameCtx, safeW, safeH, frameTimeMs, true, staticBgBitmap, staticOverlayBitmap);
-        this.answerRevealMode = prevReveal;
-
-        const timestampUs = f * frameIntervalUs;
-        const vFrame = new VideoFrame(frameCanvas, {
-          timestamp: timestampUs,
-          duration: frameIntervalUs
+      // Strict Backpressure Queue Throttling (prevents mobile/4K RAM spikes & encoder drops)
+      const maxQueue = (safeMaxDim >= 2560 || this.isMobile) ? 1 : 2;
+      while (videoEncoder.encodeQueueSize > maxQueue) {
+        if (!this.isExporting) return;
+        await new Promise(resolve => {
+          let done = false;
+          const finish = () => {
+            if (!done) {
+              done = true;
+              resolve();
+            }
+          };
+          try {
+            videoEncoder.ondequeue = finish;
+          } catch (e) {}
+          setTimeout(finish, 16);
         });
+      }
 
-        videoEncoder.encode(vFrame, { keyFrame: (f % keyFrameInterval === 0) });
-        vFrame.close();
+      const frameTimeMs = (f / targetFps) * 1000;
+      if (this.bg.isVideo && this.bg.video) {
+        const expectedTime = (frameTimeMs / 1000) % vidDur;
+        await this.seekVideoToTime(this.bg.video, expectedTime);
+      }
 
-        if (audioEncoder) {
-          const nextVideoTimeSec = (f + 1) / targetFps;
-          feedAudioUpTo(Math.round(nextVideoTimeSec * sampleRate));
-        }
+      const isRevealSection = this.appendRevealEnding && (frameTimeMs >= this.videoDuration * 1000);
+      const prevReveal = this.answerRevealMode;
+      if (isRevealSection) this.answerRevealMode = true;
 
+      this.drawFrameWithCache(frameCtx, safeW, safeH, frameTimeMs, true, staticBgBitmap, staticOverlayBitmap);
+      this.answerRevealMode = prevReveal;
 
-        const previewFreq = (safeMaxDim >= 2560 || this.isMobile) ? 6 : 3;
-        const shouldUpdatePreview = (f % previewFreq === 0) || (f === totalFrames - 1);
-        if (shouldUpdatePreview) {
-          livePreviewCtx.drawImage(frameCanvas, 0, 0, livePreviewCanvas.width, livePreviewCanvas.height);
-          const progress = (f + 1) / totalFrames;
-          const now = performance.now();
-          const elapsedMs = now - t0;
-          const eta = progress > 0 ? Math.max(0, Math.round(((elapsedMs / progress) - elapsedMs) / 1000)) : 0;
-          bar.style.width = `${Math.round(progress * 100)}%`;
-          pct.textContent = `${Math.round(progress * 100)}%`;
-          framesLabel.textContent = `${((f + 1) / targetFps).toFixed(1)}s / ${totalSeconds.toFixed(1)}s (${f + 1}/${totalFrames} frames)`;
-          etaLabel.textContent = `ETA: ${eta}s`;
-          await yieldToUI();
-        }
+      const timestampUs = f * frameIntervalUs;
+      const vFrame = new VideoFrame(frameCanvas, {
+        timestamp: timestampUs,
+        duration: frameIntervalUs
+      });
+
+      videoEncoder.encode(vFrame, { keyFrame: (f % keyFrameInterval === 0) });
+      vFrame.close();
+
+      if (audioEncoder) {
+        const nextVideoTimeSec = (f + 1) / targetFps;
+        feedAudioUpTo(Math.round(nextVideoTimeSec * sampleRate));
+      }
+
+      const previewFreq = (safeMaxDim >= 2560 || this.isMobile) ? 6 : 3;
+      const shouldUpdatePreview = (f % previewFreq === 0) || (f === totalFrames - 1);
+      if (shouldUpdatePreview) {
+        livePreviewCtx.drawImage(frameCanvas, 0, 0, livePreviewCanvas.width, livePreviewCanvas.height);
+        const progress = (f + 1) / totalFrames;
+        const now = performance.now();
+        const elapsedMs = now - t0;
+        const eta = progress > 0 ? Math.max(0, Math.round(((elapsedMs / progress) - elapsedMs) / 1000)) : 0;
+        bar.style.width = `${Math.round(progress * 100)}%`;
+        pct.textContent = `${Math.round(progress * 100)}%`;
+        framesLabel.textContent = `${((f + 1) / targetFps).toFixed(1)}s / ${totalSeconds.toFixed(1)}s (${f + 1}/${totalFrames} frames)`;
+        etaLabel.textContent = `ETA: ${eta}s`;
+        await yieldToUI();
       }
     }
 
@@ -9816,6 +10507,10 @@ class AnimalDanceStudio {
           rotation: Math.round(a.rotation || 0),
           flipX: !!a.flipX,
           opacity: a.opacity !== undefined ? parseFloat(a.opacity.toFixed(2)) : 1.0,
+          peekSide: a.peekSide || 'none',
+          peekAmount: a.peekAmount !== undefined ? parseFloat(a.peekAmount.toFixed(2)) : 1.0,
+          peekFeather: a.peekFeather !== false,
+          contactShadow: a.contactShadow || 0,
           baseWidth: a.baseWidth || 100,
           baseHeight: a.baseHeight || 100
         })),
@@ -10053,6 +10748,10 @@ class AnimalDanceStudio {
         rotation: a.rotation || 0,
         flipX: !!a.flipX,
         opacity: a.opacity !== undefined ? a.opacity : this.globalOpacity,
+        peekSide: a.peekSide || 'none',
+        peekAmount: a.peekAmount !== undefined ? a.peekAmount : 1.0,
+        peekFeather: a.peekFeather !== false,
+        contactShadow: a.contactShadow || 0,
         baseWidth: a.baseWidth || 100,
         baseHeight: a.baseHeight || 100
       }));
